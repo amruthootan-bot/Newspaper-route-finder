@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#123b32">
+<title>Newspaper Navigator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4ed;color:#17231f;font-family:Arial,sans-serif}
+header{background:#123b32;color:white;padding:22px 18px 25px;border-radius:0 0 23px 23px}
+header small{letter-spacing:1px;opacity:.85}
+h1{font-size:24px;margin:8px 0 5px}
+header p{margin:0;color:#dce9e2;font-size:13px}
+main{max-width:680px;margin:auto;padding:14px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat,.card{background:white;border:1px solid #dce3dc;border-radius:15px;padding:13px}
+.stat{text-align:center}
+.stat strong{display:block;color:#123b32;font-size:24px}
+.stat span{font-size:10px;color:#68756f}
+.card{margin-top:13px}
+h2{font-size:17px;margin:0 0 12px}
+.muted{font-size:12px;color:#68756f;line-height:1.5}
+input[type=text],input[type=number]{width:100%;padding:13px;border:1px solid #cbd5ce;border-radius:10px;font-size:16px;margin:5px 0 10px}
+button{border:0;border-radius:10px;padding:12px;font-size:14px;font-weight:bold;cursor:pointer}
+.primary{background:#1e6654;color:white;width:100%}
+.secondary{background:#e8f0eb;color:#123b32}
+.danger{background:#fff0ed;color:#a43e2e}
+.savebig{font-size:17px;padding:16px}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+.house{display:flex;align-items:center;gap:7px;border:1px solid #dce3dc;border-radius:11px;padding:9px;margin:8px 0;background:white}
+.house.done{background:#eff7f0}
+.num{background:#e6efe9;color:#123b32;border-radius:8px;padding:8px;font-weight:bold}
+.details{flex:1;min-width:0}
+.details strong{display:block;overflow-wrap:anywhere;font-size:13px}
+.details small{color:#68756f;font-size:10px}
+.actions{display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end}
+.actions button{padding:7px;font-size:11px}
+.house.done .details strong{text-decoration:line-through}
+.empty{text-align:center;color:#68756f;padding:16px;font-size:13px}
+#message{font-size:13px;color:#1e6654;margin-top:9px;line-height:1.45}
+.pill{display:inline-block;background:#e8f0eb;color:#1e6654;padding:5px 8px;border-radius:20px;font-size:11px}
+.footer{text-align:center;color:#68756f;font-size:11px;padding:20px}
+</style>
+</head>
+<body>
+<header>
+  <small>DAILY DELIVERY COMPANION</small>
+  <h1>🗞️ Newspaper Navigator</h1>
+  <p>Save houses and deliver in your own order.</p>
+</header>
+<main>
+<section class="card">
+  <h2>📦 Today's Newspapers</h2>
+  <label class="muted" for="startingPapers">Number of newspapers you start with</label>
+  <div class="row">
+    <input id="startingPapers" type="number" min="0" step="1" placeholder="Example: 100">
+    <button class="secondary" style="margin-bottom:10px" onclick="setPapers()">Save</button>
+  </div>
+  <p class="muted">Set this at the start of each day. Remaining papers decrease by one whenever you mark a house as Delivered.</p>
+</section>
+
+<section class="stats">
+  <div class="stat"><strong id="total">0</strong><span>HOUSES SAVED</span></div>
+  <div class="stat"><strong id="remaining">0</strong><span>PAPERS REMAINING</span></div>
+  <div class="stat"><strong id="delivered">0</strong><span>DELIVERED TODAY</span></div>
+</section>
+
+<section class="card">
+  <h2>📍 Save a New House</h2>
+  <div class="pill" id="nextNumber">Next: House 1</div>
+  <label class="muted" for="houseName">House name (leave blank for automatic numbering)</label>
+  <input id="houseName" type="text" placeholder="House 1 or Manorama">
+  <button class="primary savebig" id="saveButton" onclick="saveHouse()">ENTER — SAVE CURRENT LOCATION</button>
+  <p class="muted">When you reach a house, stop somewhere safe and press ENTER. Allow location access when your phone asks.</p>
+  <div id="message" role="status"></div>
+</section>
+
+<section class="card">
+  <h2>🏠 My Delivery Order</h2>
+  <div id="houseList"></div>
+  <p class="muted">Use ↑ and ↓ to change the order. Tap Map to open the location in Google Maps. Each house can only reduce the remaining count once.</p>
+  <button class="secondary" style="width:100%;margin-top:8px" onclick="newDay()">Reset for a New Day</button>
+</section>
+
+<section class="card">
+  <h2>💾 Backup</h2>
+  <button class="secondary" style="width:100%;margin-bottom:8px" onclick="exportBackup()">Export House Backup</button>
+  <label class="secondary" style="display:block;text-align:center;padding:12px;border-radius:10px;font-weight:bold">
+    Import Backup
+    <input type="file" accept="application/json,.json" style="display:none" onchange="importBackup(event)">
+  </label>
+  <p class="muted">Your house list is stored in this browser on this phone. Export a backup regularly.</p>
+</section>
+<div class="footer">Newspaper Navigator · Manual order · GPS location saving</div>
+</main>
+
+<script>
+const KEY="newspaperNavigatorV2";
+let data={houses:[],starting:0};
+try{
+  const saved=JSON.parse(localStorage.getItem(KEY)||"null");
+  if(saved&&Array.isArray(saved.houses)) data=saved;
+  else {
+    const previous=JSON.parse(localStorage.getItem("newspaperNavigatorHouses_v1")||"[]");
+    if(Array.isArray(previous)) data.houses=previous;
+  }
+}catch(e){}
+
+function store(){
+  localStorage.setItem(KEY,JSON.stringify(data));
+  render();
+}
+function say(message){
+  document.getElementById("message").textContent=message;
+}
+function setPapers(){
+  const n=Number(document.getElementById("startingPapers").value);
+  if(!Number.isInteger(n)||n<0){say("Please enter a valid number.");return;}
+  const alreadyDelivered=data.houses.filter(h=>h.done).length;
+  if(alreadyDelivered&&!confirm("Keep today's delivered count and calculate the remaining papers from the new starting number?"))return;
+  data.starting=n;
+  store();
+  say("Starting newspaper count saved.");
+}
+function remainingCount(){
+  return Math.max(0,Number(data.starting||0)-data.houses.filter(h=>h.done).length);
+}
+function nextHouseNumber(){
+  let max=0;
+  data.houses.forEach(h=>{
+    const match=String(h.name).match(/^House\s+(\d+)$/i);
+    if(match)max=Math.max(max,Number(match[1]));
+  });
+  return max+1;
+}
+function updateNext(){
+  document.getElementById("nextNumber").textContent="Next: House "+nextHouseNumber();
+}
+function saveHouse(){
+  if(!navigator.geolocation){
+    say("GPS is not available in this preview. Try Spck Preview or an HTTPS website.");
+    return;
+  }
+  const button=document.getElementById("saveButton");
+  const input=document.getElementById("houseName");
+  const name=input.value.trim()||("House "+nextHouseNumber());
+  button.disabled=true;
+  button.textContent="GETTING GPS LOCATION…";
+  say("Finding your location. Please wait.");
+  navigator.geolocation.getCurrentPosition(position=>{
+    const accuracy=Math.round(position.coords.accuracy);
+    data.houses.push({
+      id:Date.now()+Math.random(),
+      name:name,
+      lat:position.coords.latitude,
+      lon:position.coords.longitude,
+      accuracy:accuracy,
+      done:false
+    });
+    store();
+    input.value="";
+    say(name+" saved. GPS accuracy is approximately "+accuracy+" metres.");
+    button.disabled=false;
+    button.textContent="ENTER — SAVE CURRENT LOCATION";
+  },error=>{
+    if(error.code===1)say("Location permission denied. Allow location access in Android settings.");
+    else if(error.code===2)say("Location unavailable. Turn on Location and try again outdoors.");
+    else say("GPS request timed out. Please try again.");
+    button.disabled=false;
+    button.textContent="ENTER — SAVE CURRENT LOCATION";
+  },{enableHighAccuracy:true,timeout:30000,maximumAge:0});
+}
+document.getElementById("houseName").addEventListener("keydown",event=>{
+  if(event.key==="Enter"){event.preventDefault();saveHouse();}
+});
+function escapeHtml(value){
+  return String(value).replace(/[&<>"']/g,char=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[char]));
+}
+function render(){
+  const done=data.houses.filter(h=>h.done).length;
+  document.getElementById("total").textContent=data.houses.length;
+  document.getElementById("remaining").textContent=remainingCount();
+  document.getElementById("delivered").textContent=done;
+  document.getElementById("startingPapers").value=data.starting||"";
+  updateNext();
+
+  const list=document.getElementById("houseList");
+  if(!data.houses.length){
+    list.innerHTML='<div class="empty">No houses saved yet. Save your first location above.</div>';
+    return;
+  }
+  list.innerHTML=data.houses.map((house,index)=>`
+    <div class="house ${house.done?"done":""}">
+      <div class="num">${index+1}</div>
+      <div class="details">
+        <strong>${escapeHtml(house.name)}</strong>
+        <small>${house.lat.toFixed(5)}, ${house.lon.toFixed(5)} · GPS ±${house.accuracy||"?"} m</small>
+      </div>
+      <div class="actions">
+        <button class="secondary" onclick="moveHouse(${index},-1)">↑</button>
+        <button class="secondary" onclick="moveHouse(${index},1)">↓</button>
+        <button class="secondary" onclick="mapHouse(${index})">Map</button>
+        <button class="secondary" onclick="markDelivered(${index})">${house.done?"Delivered ✓":"Delivered"}</button>
+        <button class="danger" onclick="renameHouse(${index})">Edit</button>
+        <button class="danger" onclick="deleteHouse(${index})">×</button>
+      </div>
+    </div>
+  `).join("");
+}
+function moveHouse(index,direction){
+  const target=index+direction;
+  if(target<0||target>=data.houses.length)return;
+  [data.houses[index],data.houses[target]]=[data.houses[target],data.houses[index]];
+  store();
+}
+function markDelivered(index){
+  if(data.houses[index].done)return;
+  if(remainingCount()<=0){
+    say("No papers remaining. Set the starting newspaper count first.");
+    return;
+  }
+  data.houses[index].done=true;
+  store();
+  say(data.houses[index].name+" marked as Delivered. Remaining: "+remainingCount());
+}
+function mapHouse(index){
+  const house=data.houses[index];
+  const url="https://www.google.com/maps/dir/?api=1&destination="+
+    encodeURIComponent(house.lat+","+house.lon)+"&travelmode=bicycling";
+  window.open(url,"_blank");
+}
+function renameHouse(index){
+  const name=prompt("Enter a new house name:",data.houses[index].name);
+  if(name&&name.trim()){data.houses[index].name=name.trim();store();}
+}
+function deleteHouse(index){
+  if(confirm("Delete "+data.houses[index].name+"?")){
+    data.houses.splice(index,1);
+    store();
+  }
+}
+function newDay(){
+  if(confirm("Reset today's Delivered marks? Your saved houses and their order will stay.")){
+    data.houses.forEach(house=>house.done=false);
+    store();
+    say("Delivery marks reset for the new day.");
+  }
+}
+function exportBackup(){
+  const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement("a");
+  link.href=url;
+  link.download="newspaper-navigator-backup.json";
+  link.click();
+  URL.revokeObjectURL(url);
+}
+function importBackup(event){
+  const file=event.target.files[0];
+  if(!file)return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      const imported=JSON.parse(reader.result);
+      if(!imported||!Array.isArray(imported.houses))throw new Error("Invalid backup");
+      if(confirm("Replace your current house list with this backup?")){
+        data=imported;
+        store();
+        say("Backup imported successfully.");
+      }
+    }catch(error){say("This backup file could not be read.");}
+    event.target.value="";
+  };
+  reader.readAsText(file);
+}
+render();
+</script>
+</body>
+  </html>
