@@ -6,6 +6,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#123b32">
 <title>Newspaper Navigator</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f3f4ed;color:#17231f;font-family:Arial,sans-serif}
@@ -43,6 +45,13 @@ button{border:0;border-radius:10px;padding:12px;font-size:14px;font-weight:bold;
 #message{font-size:13px;color:#1e6654;margin-top:9px;line-height:1.45}
 .pill{display:inline-block;background:#e8f0eb;color:#1e6654;padding:5px 8px;border-radius:20px;font-size:11px}
 .footer{text-align:center;color:#68756f;font-size:11px;padding:20px}
+#liveMap{height:360px;width:100%;border-radius:12px;overflow:hidden;background:#e5e9e4;z-index:1}
+.map-controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:9px}
+.map-controls button{flex:1;min-width:120px}
+#gpsStatus{font-size:12px;color:#52645b;margin:8px 0 0;line-height:1.45}
+.current-dot{width:20px;height:20px;border-radius:50%;background:#1976ff;border:3px solid white;box-shadow:0 1px 7px #555}
+.house-pin{width:27px;height:27px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#d94836;border:2px solid white;color:white;text-align:center;font-weight:bold;line-height:23px;box-shadow:0 1px 5px #777}
+.house-pin span{display:block;transform:rotate(45deg);font-size:11px}
 </style>
 </head>
 <body>
@@ -52,6 +61,7 @@ button{border:0;border-radius:10px;padding:12px;font-size:14px;font-weight:bold;
 <p>Save houses and deliver in your own order.</p>
 </header>
 <main>
+
 <section class="card">
 <h2>📦 Today's Newspapers</h2>
 <label class="muted" for="startingPapers">Number of newspapers you start with</label>
@@ -69,19 +79,30 @@ button{border:0;border-radius:10px;padding:12px;font-size:14px;font-weight:bold;
 </section>
 
 <section class="card">
+<h2>🗺️ Live Delivery Map</h2>
+<div class="map-controls">
+<button class="primary" id="trackButton" onclick="startTracking()">▶ Start live tracking</button>
+<button class="secondary" onclick="centerOnMe()">◎ My location</button>
+</div>
+<div id="liveMap"></div>
+<p id="gpsStatus">Live tracking is off. Tap Start live tracking and allow location access. Saved houses will appear as red pins.</p>
+<p class="muted">The blue marker follows your phone's GPS while this page stays open. Map and GPS require internet and location access.</p>
+</section>
+
+<section class="card">
 <h2>📍 Save a New House</h2>
 <div class="pill" id="nextNumber">Next: House 1</div>
 <label class="muted" for="houseName">House name (leave blank for automatic numbering)</label>
 <input id="houseName" type="text" placeholder="House 1 or Manorama">
 <button class="primary savebig" id="saveButton" onclick="saveHouse()">ENTER — SAVE CURRENT LOCATION</button>
-<p class="muted">When you reach a house, stop somewhere safe and press ENTER. Allow location access when your phone asks.</p>
+<p class="muted">Stop somewhere safe when you reach a house. Allow location access when your phone asks.</p>
 <div id="message" role="status"></div>
 </section>
 
 <section class="card">
 <h2>🏠 My Delivery Order</h2>
 <div id="houseList"></div>
-<p class="muted">Use ↑ and ↓ to change the order. Tap Map to open the location in Google Maps. Each house can only reduce the remaining count once.</p>
+<p class="muted">Use ↑ and ↓ to change the order. Tap Map to open Google Maps. Each house can only reduce the remaining count once.</p>
 <button class="secondary" style="width:100%;margin-top:8px" onclick="newDay()">Reset for a New Day</button>
 </section>
 
@@ -94,40 +115,51 @@ Import Backup
 </label>
 <p class="muted">Your house list is stored in this browser on this phone. Export a backup regularly.</p>
 </section>
+
 <div class="footer">Newspaper Navigator · Manual order · GPS location saving</div>
 </main>
 
 <script>
 const KEY="newspaperNavigatorV2";
 let data={houses:[],starting:0};
+let liveMap=null,houseMarkers=[],currentMarker=null,accuracyCircle=null,watchId=null,followMe=true,lastPosition=null;
+
 try{
 const saved=JSON.parse(localStorage.getItem(KEY)||"null");
-if(saved&&Array.isArray(saved.houses)) data=saved;
+if(saved&&Array.isArray(saved.houses))data=saved;
 else{
 const previous=JSON.parse(localStorage.getItem("newspaperNavigatorHouses_v1")||"[]");
-if(Array.isArray(previous)) data.houses=previous;
+if(Array.isArray(previous))data.houses=previous;
 }
 }catch(e){}
 
 function store(){
 localStorage.setItem(KEY,JSON.stringify(data));
 render();
+updateHouseMarkers();
 }
+
 function say(message){
 document.getElementById("message").textContent=message;
 }
+
 function setPapers(){
 const n=Number(document.getElementById("startingPapers").value);
-if(!Number.isInteger(n)||n<0){say("Please enter a valid number.");return;}
+if(!Number.isInteger(n)||n<0){
+say("Please enter a valid number.");
+return;
+}
 const alreadyDelivered=data.houses.filter(h=>h.done).length;
 if(alreadyDelivered&&!confirm("Keep today's delivered count and calculate the remaining papers from the new starting number?"))return;
 data.starting=n;
 store();
 say("Starting newspaper count saved.");
 }
+
 function remainingCount(){
 return Math.max(0,Number(data.starting||0)-data.houses.filter(h=>h.done).length);
 }
+
 function nextHouseNumber(){
 let max=0;
 data.houses.forEach(h=>{
@@ -136,51 +168,221 @@ if(match)max=Math.max(max,Number(match[1]));
 });
 return max+1;
 }
+
 function updateNext(){
 document.getElementById("nextNumber").textContent="Next: House "+nextHouseNumber();
 }
+
 function saveHouse(){
 if(!navigator.geolocation){
-say("GPS is not available here. Try opening the HTTPS website in Chrome.");
+say("GPS is not available. Open this HTTPS website in Chrome.");
 return;
 }
+
 const button=document.getElementById("saveButton");
 const input=document.getElementById("houseName");
 const name=input.value.trim()||("House "+nextHouseNumber());
+let watch=null,timer=null,readings=[],finished=false;
+
+function finish(){
+if(finished)return;
+finished=true;
+if(watch!==null)navigator.geolocation.clearWatch(watch);
+if(timer!==null)clearTimeout(timer);
+button.disabled=false;
+button.textContent="ENTER — SAVE CURRENT LOCATION";
+}
+
+function distanceMetres(a,b){
+const R=6371000;
+const rad=x=>x*Math.PI/180;
+const dLat=rad(b.lat-a.lat);
+const dLon=rad(b.lon-a.lon);
+const x=Math.sin(dLat/2)**2+
+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLon/2)**2;
+return 2*R*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));
+}
+
 button.disabled=true;
-button.textContent="GETTING GPS LOCATION…";
-say("Finding your location. Please wait.");
-navigator.geolocation.getCurrentPosition(position=>{
-const accuracy=Math.round(position.coords.accuracy);
+button.textContent="WAITING FOR BETTER GPS…";
+say("Stay still outdoors. Waiting for 5 stable GPS readings, each reporting 3 metres accuracy or better. This may take up to 60 seconds.");
+
+watch=navigator.geolocation.watchPosition(position=>{
+if(finished)return;
+const c=position.coords;
+const reading={lat:c.latitude,lon:c.longitude,accuracy:c.accuracy};
+
+if(!Number.isFinite(reading.accuracy)||reading.accuracy>3){
+readings=[];
+say("Phone reports ±"+(Number.isFinite(reading.accuracy)?reading.accuracy.toFixed(1):"unknown")+" m accuracy. Need 3 m or better. Stay still in an open area.");
+return;
+}
+
+readings.push(reading);
+if(readings.length>5)readings.shift();
+
+say("GPS reports ±"+reading.accuracy.toFixed(1)+" m. Checking stability: "+readings.length+"/5.");
+
+if(readings.length===5){
+const first=readings[0];
+const stable=readings.every(point=>distanceMetres(first,point)<=4);
+
+if(!stable){
+readings.shift();
+say("GPS readings are still shifting. Keep still; checking again.");
+return;
+}
+
+const lat=readings.reduce((sum,p)=>sum+p.lat,0)/readings.length;
+const lon=readings.reduce((sum,p)=>sum+p.lon,0)/readings.length;
+const reportedAccuracy=Math.max(...readings.map(p=>p.accuracy));
+
 data.houses.push({
 id:Date.now()+Math.random(),
 name:name,
-lat:position.coords.latitude,
-lon:position.coords.longitude,
-accuracy:accuracy,
+lat:lat,
+lon:lon,
+accuracy:Math.ceil(reportedAccuracy),
 done:false
 });
+
 store();
 input.value="";
-say(name+" saved. GPS accuracy is approximately "+accuracy+" metres.");
-button.disabled=false;
-button.textContent="ENTER — SAVE CURRENT LOCATION";
-},error=>{
-if(error.code===1)say("Location permission denied. Allow location access in Android settings.");
-else if(error.code===2)say("Location unavailable. Turn on Location and try again outdoors.");
-else say("GPS request timed out. Please try again.");
-button.disabled=false;
-button.textContent="ENTER — SAVE CURRENT LOCATION";
-},{enableHighAccuracy:true,timeout:30000,maximumAge:0});
+finish();
+say(name+" saved. Phone-reported accuracy was up to ±"+reportedAccuracy.toFixed(1)+" m. This is an estimate, not a guaranteed error bound.");
 }
+},error=>{
+if(finished)return;
+finish();
+if(error.code===1)say("Location permission denied. Allow location access for this website in Chrome.");
+else if(error.code===2)say("GPS location unavailable. Turn on Android Location and try outdoors.");
+else say("GPS timed out. Please try again in an open area.");
+},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+
+timer=setTimeout(()=>{
+if(finished)return;
+finish();
+say("Could not get 5 stable readings reporting 3 m accuracy within 60 seconds. No house was saved. Try outdoors and try again.");
+},60000);
+}
+
 document.getElementById("houseName").addEventListener("keydown",event=>{
-if(event.key==="Enter"){event.preventDefault();saveHouse();}
+if(event.key==="Enter"){
+event.preventDefault();
+saveHouse();
+}
 });
+
 function escapeHtml(value){
 return String(value).replace(/[&<>"']/g,char=>({
 "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
 }[char]));
 }
+
+function initMap(){
+const status=document.getElementById("gpsStatus");
+if(!window.L){
+status.textContent="Map library could not load. Check your internet connection and refresh.";
+return;
+}
+if(liveMap)return;
+
+liveMap=L.map("liveMap").setView([10.0,76.3],12);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{
+maxZoom:19,
+attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+}).addTo(liveMap);
+
+setTimeout(()=>liveMap.invalidateSize(),250);
+updateHouseMarkers();
+}
+
+function updateHouseMarkers(){
+if(!liveMap)return;
+houseMarkers.forEach(marker=>liveMap.removeLayer(marker));
+houseMarkers=[];
+
+data.houses.forEach((house,index)=>{
+if(typeof house.lat!=="number"||typeof house.lon!=="number")return;
+
+const pin=L.divIcon({
+className:"",
+html:'<div class="house-pin"><span>'+(index+1)+'</span></div>',
+iconSize:[27,27],
+iconAnchor:[13,25]
+});
+
+const marker=L.marker([house.lat,house.lon],{icon:pin}).addTo(liveMap);
+marker.bindPopup("<b>"+escapeHtml(house.name)+"</b><br>Stop "+(index+1));
+houseMarkers.push(marker);
+});
+}
+
+function startTracking(){
+if(!navigator.geolocation){
+document.getElementById("gpsStatus").textContent="GPS is not available in this browser.";
+return;
+}
+initMap();
+if(!liveMap)return;
+if(watchId!==null)return;
+
+document.getElementById("trackButton").textContent="■ Stop live tracking";
+document.getElementById("trackButton").onclick=stopTracking;
+document.getElementById("gpsStatus").textContent="Waiting for GPS location…";
+
+watchId=navigator.geolocation.watchPosition(position=>{
+lastPosition=position;
+const lat=position.coords.latitude;
+const lon=position.coords.longitude;
+const accuracy=position.coords.accuracy||0;
+const point=[lat,lon];
+
+if(!currentMarker){
+const icon=L.divIcon({
+className:"",
+html:'<div class="current-dot"></div>',
+iconSize:[20,20],
+iconAnchor:[10,10]
+});
+currentMarker=L.marker(point,{icon:icon,zIndexOffset:1000}).addTo(liveMap).bindPopup("Your current location");
+accuracyCircle=L.circle(point,{radius:accuracy,color:"#1976ff",weight:1,fillOpacity:.08}).addTo(liveMap);
+}else{
+currentMarker.setLatLng(point);
+accuracyCircle.setLatLng(point).setRadius(accuracy);
+}
+
+if(followMe)liveMap.setView(point,Math.max(liveMap.getZoom(),16),{animate:true});
+
+document.getElementById("gpsStatus").textContent="Live GPS active · Accuracy about "+Math.round(accuracy)+" m. The blue marker is your phone.";
+},error=>{
+const messages={
+1:"Location permission denied. Allow location access for this website in Chrome settings.",
+2:"GPS location unavailable. Turn on Android Location and try outdoors.",
+3:"GPS timed out. Keep tracking on and try again."
+};
+document.getElementById("gpsStatus").textContent=messages[error.code]||"Could not get GPS location.";
+},{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+}
+
+function stopTracking(){
+if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+watchId=null;
+document.getElementById("trackButton").textContent="▶ Start live tracking";
+document.getElementById("trackButton").onclick=startTracking;
+document.getElementById("gpsStatus").textContent="Live tracking is off. Tap Start live tracking to resume.";
+}
+
+function centerOnMe(){
+initMap();
+if(lastPosition&&liveMap){
+const p=lastPosition.coords;
+liveMap.setView([p.latitude,p.longitude],17);
+}else{
+document.getElementById("gpsStatus").textContent="Tap Start live tracking first to find your current location.";
+}
+}
+
 function render(){
 const done=data.houses.filter(h=>h.done).length;
 document.getElementById("total").textContent=data.houses.length;
@@ -188,11 +390,14 @@ document.getElementById("remaining").textContent=remainingCount();
 document.getElementById("delivered").textContent=done;
 document.getElementById("startingPapers").value=data.starting||"";
 updateNext();
+
 const list=document.getElementById("houseList");
 if(!data.houses.length){
 list.innerHTML='<div class="empty">No houses saved yet. Save your first location above.</div>';
+updateHouseMarkers();
 return;
 }
+
 list.innerHTML=data.houses.map((house,index)=>`
 <div class="house ${house.done?"done":""}">
 <div class="num">${index+1}</div>
@@ -210,13 +415,17 @@ list.innerHTML=data.houses.map((house,index)=>`
 </div>
 </div>
 `).join("");
+
+updateHouseMarkers();
 }
+
 function moveHouse(index,direction){
 const target=index+direction;
 if(target<0||target>=data.houses.length)return;
 [data.houses[index],data.houses[target]]=[data.houses[target],data.houses[index]];
 store();
 }
+
 function markDelivered(index){
 if(data.houses[index].done)return;
 if(remainingCount()<=0){
@@ -227,22 +436,29 @@ data.houses[index].done=true;
 store();
 say(data.houses[index].name+" marked as Delivered. Remaining: "+remainingCount());
 }
+
 function mapHouse(index){
 const house=data.houses[index];
 const url="https://www.google.com/maps/dir/?api=1&destination="+
 encodeURIComponent(house.lat+","+house.lon)+"&travelmode=bicycling";
 window.open(url,"_blank");
 }
+
 function renameHouse(index){
 const name=prompt("Enter a new house name:",data.houses[index].name);
-if(name&&name.trim()){data.houses[index].name=name.trim();store();}
+if(name&&name.trim()){
+data.houses[index].name=name.trim();
+store();
 }
+}
+
 function deleteHouse(index){
 if(confirm("Delete "+data.houses[index].name+"?")){
 data.houses.splice(index,1);
 store();
 }
 }
+
 function newDay(){
 if(confirm("Reset today's Delivered marks? Your saved houses and their order will stay.")){
 data.houses.forEach(house=>house.done=false);
@@ -250,6 +466,7 @@ store();
 say("Delivery marks reset for the new day.");
 }
 }
+
 function exportBackup(){
 const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
 const url=URL.createObjectURL(blob);
@@ -259,9 +476,11 @@ link.download="newspaper-navigator-backup.json";
 link.click();
 URL.revokeObjectURL(url);
 }
+
 function importBackup(event){
 const file=event.target.files[0];
 if(!file)return;
+
 const reader=new FileReader();
 reader.onload=()=>{
 try{
@@ -272,12 +491,16 @@ data=imported;
 store();
 say("Backup imported successfully.");
 }
-}catch(error){say("This backup file could not be read.");}
+}catch(error){
+say("This backup file could not be read.");
+}
 event.target.value="";
 };
 reader.readAsText(file);
 }
+
 render();
+window.addEventListener("load",()=>{initMap();});
 </script>
 </body>
   </html>
